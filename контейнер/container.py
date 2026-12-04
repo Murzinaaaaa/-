@@ -1,91 +1,106 @@
-from enum import Enum
-from typing import Any, Callable, Optional
+import json
+import os
+import sqlite3
 
-class Lifetime(Enum):
-    SINGLETON = "singleton"
-    SCOPED    = "scoped"
-    TRANSIENT = "transient"
+
+class MemoryStorage:
+    """Хранение в оперативной памяти."""
+
+    def __init__(self):
+        self.data = {}
+
+    def save(self, name, obj):
+        self.data[name] = obj
+
+    def get(self, name):
+        return self.data.get(name)
+
+class JsonStorage:
+    """Хранение в JSON-файле."""
+
+    def __init__(self, path="storage.json"):
+        self.path = path
+        if not os.path.exists(path):
+            self._write({})
+
+    def _read(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, FileNotFoundError):
+            return {}
+
+    def _write(self, data):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    def save(self, name, obj):
+        data = self._read()
+        data[name] = obj
+        self._write(data)
+
+    def get(self, name):
+        return self._read().get(name)
+
+
+class SqliteStorage:
+    """Хранение в базе данных SQLite."""
+
+    def __init__(self, path="storage.db"):
+        self.conn = sqlite3.connect(path)
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS objects (name TEXT PRIMARY KEY, value TEXT)"
+        )
+        self.conn.commit()
+
+    def save(self, name, obj):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO objects (name, value) VALUES (?, ?)",
+            (name, json.dumps(obj, ensure_ascii=False)),
+        )
+        self.conn.commit()
+
+    def get(self, name):
+        row = self.conn.execute(
+            "SELECT value FROM objects WHERE name = ?", (name,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def close(self):
+        self.conn.close()
+
 
 class Container:
-    def __init__(self, parent: Optional["Container"] = None):
-        self._parent = parent
-        self._regs: dict[str, dict] = {}
+    """Контейнер: одинаково работает с любым вариантом хранения."""
 
-    def register(self, name: str, factory: Callable[["Container"], Any],
-                 lifetime: Lifetime = Lifetime.TRANSIENT) -> "Container":
-        self._regs[name] = {"factory": factory, "lifetime": lifetime, "instance": None}
-        return self
+    def __init__(self, storage):
+        self.storage = storage
 
-    def register_instance(self, name: str, instance: Any) -> "Container":
-        return self.register(name, lambda c: instance, Lifetime.SINGLETON)
+    def save(self, name, obj):
+        self.storage.save(name, obj)
 
-    def resolve(self, name: str) -> Any:
-        reg = self._find(name)
-        if not reg:
-            raise KeyError(f"Сервис '{name}' не зарегистрирован")
+    def get(self, name):
+        return self.storage.get(name)
 
-        if reg["lifetime"] == Lifetime.SINGLETON:
-            root = self._root()
-            root_reg = root._find(name)
-            if root_reg["instance"] is None:
-                root_reg["instance"] = root_reg["factory"](root)
-            return root_reg["instance"]
 
-        if reg["lifetime"] == Lifetime.SCOPED:
-            if reg["instance"] is None:
-                reg["instance"] = reg["factory"](self)
-            return reg["instance"]
+def create_container(kind, **kwargs):
+    """Создаёт контейнер: 'memory', 'json' или 'sqlite'."""
+    variants = {
+        "memory": MemoryStorage,
+        "json": JsonStorage,
+        "sqlite": SqliteStorage,
+    }
+    if kind not in variants:
+        raise ValueError(f"Неизвестный тип хранения: {kind}")
+    return Container(variants[kind](**kwargs))
 
-        return reg["factory"](self)
 
-    def begin_scope(self) -> "Container":
-        child = Container(parent=self)
-        for name, reg in self._regs.items():
-            child._regs[name] = {**reg, "instance": None}
-        return child
+if __name__ == "__main__":
+    for kind in ("memory", "json", "sqlite"):
+        container = create_container(kind)
+        container.save("user1", {"name": "Анна", "age": 25})
+        container.save("settings", {"theme": "dark"})
 
-    def _find(self, name: str) -> Optional[dict]:
-        if name in self._regs:
-            return self._regs[name]
-        return self._parent._find(name) if self._parent else None
-
-    def _root(self) -> "Container":
-        c = self
-        while c._parent:
-            c = c._parent
-        return c
-
-class Logger:
-    def log(self, msg: str): print(f"[LOG] {msg}")
-
-class UserRepository:
-    def __init__(self):
-        self.users = [{"id": 1, "name": "Анна"}, {"id": 2, "name": "Борис"}]
-    def all(self): return self.users
-
-class UserService:
-    def __init__(self, repo: UserRepository, logger: Logger):
-        self.repo, self.logger = repo, logger
-    def list(self):
-        self.logger.log("Запрошен список пользователей")
-        return self.repo.all()
-
-root = Container()
-root.register("logger",    lambda c: Logger(),          Lifetime.SINGLETON)
-root.register("userRepo",  lambda c: UserRepository(),  Lifetime.SINGLETON)
-root.register("userService",
-              lambda c: UserService(c.resolve("userRepo"), c.resolve("logger")),
-              Lifetime.SCOPED)
-
-print("=== Запрос 1 ===")
-scope1 = root.begin_scope()
-svc1 = scope1.resolve("userService")
-print(svc1.list())
-print("Singleton logger тот же?", scope1.resolve("logger") is root.resolve("logger"))
-
-print("\n=== Запрос 2 (новый scope — userService другой) ===")
-scope2 = root.begin_scope()
-svc2 = scope2.resolve("userService")
-print("userService тот же?", svc1 is svc2)
-print("logger тот же?", scope2.resolve("logger") is scope1.resolve("logger"))
-print(svc2.list())
+        print(kind, container.get("user1"))     # {'name': 'Анна', 'age': 25}
+        print(kind, container.get("settings"))  # {'theme': 'dark'}
+        print(kind, container.get("unknown"))   # None
