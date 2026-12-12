@@ -3,7 +3,7 @@ class Container:
         self._registrations = {}
         self._singletons = {}
         self._current_scope = None
-
+        # правило
     def register(self, name, factory, scope='transient'):
         self._registrations[name] = {
             'factory': factory,
@@ -13,7 +13,7 @@ class Container:
     def get(self, name):
         if name not in self._registrations:
             raise Exception(f'Не найдено: {name}')
-
+        # какой режим
         reg = self._registrations[name]
         scope = reg['scope']
 
@@ -46,17 +46,17 @@ container.register('s', lambda: object(), 'singleton')
 container.register('t', lambda: object(), 'transient')
 container.register('c', lambda: object(), 'scoped')
 
-# Singleton - один и тот же объект
+# Singleton
 s1 = container.get('s')
 s2 = container.get('s')
 print(s1 is s2)  # True
 
-# Transient - разные объекты
+# Transient
 t1 = container.get('t')
 t2 = container.get('t')
 print(t1 is t2)  # False
 
-# Scoped - в рамках одного скоупа один объект
+# Scoped
 container.begin_scope()
 c1 = container.get('c')
 c2 = container.get('c')
